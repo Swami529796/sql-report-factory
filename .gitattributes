@@ -1,0 +1,2 @@
+# Count SQL in the repository language statistics
+*.sql linguist-detectable=true

@@ -1,0 +1,216 @@
+# Month-end sales pack for Kaveri Electricals Distribution Pvt Ltd (sample data).
+#
+# Relative paths in this file are read from the folder this file is in.
+# Run:  python report_factory.py packs/month_end.yaml
+
+pack: Month-end Sales Pack
+description: Kaveri Electricals Distribution Pvt Ltd (sample data), amounts in Rs before GST
+database: sqlite:///../data/distributor.db
+sql_folder: ../sql
+output: ../output/{pack_slug}_{period_end:%Y-%m}.xlsx
+number_style: indian          # indian = 12,34,567 grouping; international = 1,234,567
+
+# The sample data ends on 30-Nov-2026, so the sample pack is pinned to report November 2026.
+# For real use delete this line: the as-of date then defaults to today (or use --as-of).
+as_of: 2026-12-01
+
+# Named parameters used as :name in the SQL files. Each can be overridden with
+# --param name=value. A date keyword is worked out from the as-of date; a range keyword
+# such as last_month gives two parameters, period_start and period_end.
+parameters:
+  period: last_month                    # :period_start, :period_end
+  last_year: same_month_last_year       # :last_year_start, :last_year_end
+  fytd: fy_to_date                      # :fytd_start, :fytd_end (April to the reporting month)
+  last_fytd: last_fy_to_date            # :last_fytd_start, :last_fytd_end
+  trend: last_12_months                 # :trend_start, :trend_end
+  region: All
+  top_n: 15
+
+# --burst runs the whole pack once per region and writes one workbook each.
+burst:
+  parameter: region
+  values_query: SELECT DISTINCT region FROM customers ORDER BY region
+  output: ../output/burst/{pack_slug}_{region}_{period_end:%Y-%m}.xlsx
+
+sheets:
+  - query: region_vs_target.sql
+    sheet: Region vs Target
+    title: "Region vs target, {period_start:%B %Y}"
+    columns:
+      target: currency
+      net_sales: currency
+      credit_notes: currency
+      net_after_returns: currency
+      variance: currency
+      achievement_pct: percent
+    totals:
+      target: sum
+      net_sales: sum
+      credit_notes: sum
+      net_after_returns: sum
+      variance: sum
+      achievement_pct: {ratio: [net_after_returns, target]}
+    conditional:
+      - {column: variance, when: negative}                        # red
+      - {column: achievement_pct, when: below, value: 0.95, colour: red}
+      - {column: achievement_pct, when: below, value: 1.0, colour: amber}
+    chart:
+      type: bar
+      x: region
+      y: [target, net_after_returns]
+      title: Target vs actual (net of returns)
+    checks:
+      min_rows: 1
+      not_null: [target]
+
+  - query: monthly_sales_summary.sql
+    sheet: Monthly Trend
+    title: "Monthly sales, {trend_start:%b %Y} to {trend_end:%b %Y}"
+    columns:
+      month: month
+      gross_sales: currency
+      discounts: currency
+      net_sales: currency
+      avg_invoice_value: currency
+    totals: [invoices, gross_sales, discounts, net_sales]
+    chart:
+      type: line
+      x: month
+      y: [net_sales]
+      title: Net sales by month
+    checks:
+      min_rows: 12            # a missing month means missing data
+      not_null: [month, net_sales]
+
+  - query: top_customers.sql
+    sheet: Top Customers
+    title: "Top {top_n} customers, {period_start:%B %Y}"
+    headers: {position: "#", share_pct: Share %, running_share_pct: Running share %}
+    columns:
+      net_sales: currency
+      share_pct: percent
+      running_share_pct: percent
+    totals: [invoices, net_sales, share_pct]
+    freeze: C5
+    widths: {customer_name: 34}
+    checks:
+      min_rows: 10
+      not_null: [customer_name, region]
+
+  - query: product_mix.sql
+    sheet: Product Mix
+    title: "Product mix and gross margin, {period_start:%B %Y}"
+    columns:
+      net_sales: currency
+      cost: currency
+      gross_margin: currency
+      margin_pct: percent
+      share_pct: percent
+    totals:
+      units: sum
+      net_sales: sum
+      cost: sum
+      gross_margin: sum
+      margin_pct: {ratio: [gross_margin, net_sales]}
+      share_pct: sum
+    conditional:
+      - {column: margin_pct, when: below, value: 0.2, colour: amber}
+    chart:
+      type: bar
+      x: category
+      y: [net_sales, gross_margin]
+      title: Sales and margin by category
+    checks:
+      reconcile:
+        - column: net_sales
+          with: region_vs_target.net_sales
+          tolerance: 1.00
+
+  - query: returns_rate.sql
+    sheet: Returns
+    title: "Returns by category, {period_start:%B %Y}"
+    columns:
+      net_sales: currency
+      returned_value: currency
+      returns_rate_pct: percent
+    totals:
+      net_sales: sum
+      return_count: sum
+      units_returned: sum
+      returned_value: sum
+      returns_rate_pct: {ratio: [returned_value, net_sales]}
+    conditional:
+      - {column: returns_rate_pct, when: above, value: 0.03, colour: amber}
+    checks:
+      reconcile:
+        - column: returned_value                 # goods that came back...
+          with: region_vs_target.credit_notes    # ...must equal the credit notes issued
+          tolerance: 1.00
+
+  - query: credit_note_exceptions.sql
+    sheet: Credit Note Exceptions
+    title: "Credit notes that do not match the goods returned, {period_start:%B %Y}"
+    columns:
+      return_date: date
+      goods_value: currency
+      credit_value: currency
+      difference: currency
+    totals: [goods_value, credit_value, difference]
+    widths: {customer_name: 30, product_name: 30}
+    checks:
+      max_rows: 0             # any row here is a keying error to fix before sending
+
+  - query: aged_receivables.sql
+    sheet: Aged Receivables
+    title: "Aged receivables at {period_end:%d-%b-%Y}"
+    headers: {days_1_30: 1-30 days, days_31_60: 31-60 days, days_61_90: 61-90 days, over_90_days: Over 90 days}
+    columns:
+      not_due: currency
+      days_1_30: currency
+      days_31_60: currency
+      days_61_90: currency
+      over_90_days: currency
+      total_outstanding: currency
+      over_60_pct: percent
+    totals:
+      open_invoices: sum
+      not_due: sum
+      days_1_30: sum
+      days_31_60: sum
+      days_61_90: sum
+      over_90_days: sum
+      total_outstanding: sum
+    conditional:
+      - {column: over_60_pct, when: above, value: 0.15, colour: red}
+      - {column: over_60_pct, when: above, value: 0.08, colour: amber}
+    checks:
+      min_rows: 1
+      not_null: [region, total_outstanding]
+
+  - query: year_on_year.sql
+    sheet: Year on Year
+    title: "{period_start:%B %Y} vs {last_year_start:%B %Y}, and April to date vs last year"
+    headers: {month_this_year: "{period_start:%b %Y}", month_last_year: "{last_year_start:%b %Y}",
+              month_change_pct: Month change %, fytd_this_year: "{fytd_start:%b}-{fytd_end:%b %Y}",
+              fytd_last_year: "{last_fytd_start:%b}-{last_fytd_end:%b %Y}", fytd_change_pct: FY to date change %}
+    columns:
+      month_this_year: currency
+      month_last_year: currency
+      month_change_pct: percent
+      fytd_this_year: currency
+      fytd_last_year: currency
+      fytd_change_pct: percent
+    totals:
+      month_this_year: sum
+      month_last_year: sum
+      fytd_this_year: sum
+      fytd_last_year: sum
+    conditional:
+      - {column: month_change_pct, when: negative}
+      - {column: fytd_change_pct, when: negative}
+    checks:
+      not_null: [month_last_year]
+      reconcile:
+        - column: month_this_year
+          with: region_vs_target.net_sales
+          tolerance: 1.00
